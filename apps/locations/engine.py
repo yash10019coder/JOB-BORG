@@ -602,35 +602,63 @@ def _reorder_country_first_dash(text, index):
     prefix): this is a full country name, arbitrary length, so it can only
     be recognized via a real dataset lookup, not a fixed-width regex.
 
-    Scans left to right for the first dash-segment that's a genuine country
-    alias (not merely 2 characters, so it can't misfire on "Hub - UT - Salt
-    Lake City" the way a naive first-segment check might) and, once found,
-    treats everything from there on as a reversed breadcrumb -- silently
-    dropping any leading noise segment ("APAC", "Retail", "Hub") that isn't
-    itself a country. Must run before R9's dash-collapsing
-    _strip_remote_markers, on the same not-yet-collapsed text R8 uses (see
-    plan Key Technical Decisions), or the " - " delimiter this depends on
-    is destroyed before it's ever seen. Returns None (try the normal
-    pipeline instead) when no segment is a country -- e.g. "Retail - New
-    York" or "Remote - CA" have no country-named segment at all, so this
-    never fires on them.
+    Requires exactly one dash-segment to be a genuine country alias (not
+    merely 2 characters, so it can't misfire on "Hub - UT - Salt Lake City"
+    the way a naive first-segment check might) and, once found, treats
+    everything from there on as a reversed breadcrumb -- silently dropping
+    any leading noise segment ("APAC", "Retail", "Hub") that isn't itself a
+    country. Must run before R9's dash-collapsing _strip_remote_markers, on
+    the same not-yet-collapsed text R8 uses (see plan Key Technical
+    Decisions), or the " - " delimiter this depends on is destroyed before
+    it's ever seen. Returns None (try the normal pipeline instead) when no
+    segment is a country -- e.g. "Retail - New York" or "Remote - CA" have
+    no country-named segment at all, so this never fires on them -- and
+    likewise when the segments contradict each other (see below).
     """
     if " - " not in text:
         return None
     parts = [p.strip(" .,-") for p in text.split(" - ")]
     parts = [p for p in parts if p]
-    for i, part in enumerate(parts):
+    country_positions = [
+        i
+        for i, part in enumerate(parts)
         # 2-letter codes are R8's dedicated domain (country_by_prefix_code,
         # which excludes codes colliding with a US state postal abbreviation
         # -- e.g. "GA" = Gabon vs. Georgia). country_by_alias has no such
         # exclusion, so matching a 2-letter part here would resolve "GA -
         # Atlanta" to Gabon instead of correctly deferring to R8 (which
         # already ran and correctly left it unresolved).
-        if len(part) > 2 and part in index.country_by_alias:
-            reordered = parts[i:]
-            reordered.reverse()
-            return reordered
-    return None
+        if len(part) > 2 and part in index.country_by_alias
+    ]
+    if len(country_positions) != 1:
+        # Zero -> no country-first string to reorder. More than one (e.g.
+        # "Australia - New Zealand - Auckland") -> the string names two
+        # different countries, so picking whichever matched first would
+        # confidently emit that country while silently discarding the
+        # other one actually named. Bail to the unresolved fallback rather
+        # than guess (issue #31).
+        return None
+    i = country_positions[0]
+    country = index.country_by_alias[parts[i]]
+    for part in parts[i + 1:]:
+        # The segments after the country are its city/region slot. A
+        # segment naming a real city/region that exists only outside the
+        # matched country (e.g. "Chicago" is only in the US, never in
+        # Jordan) means the leading "country" was a namesake or the string
+        # is contradictory -- resolving to "Jordan" alone would silently
+        # discard the city. Bail instead so it stays unresolved.
+        known_countries = {
+            match["country"] for match in index.city_by_alias.get(part, ())
+        }
+        known_countries.update(
+            region_country
+            for _code, region_country in index.region_any_by_alias.get(part, ())
+        )
+        if known_countries and country not in known_countries:
+            return None
+    reordered = parts[i:]
+    reordered.reverse()
+    return reordered
 
 
 def _resolve_bare(token, index, *, scope_country=None, strict=False, allow_bare_abbrev=False):
