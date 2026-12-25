@@ -979,6 +979,32 @@ class CountryFirstDashOrderTests(SimpleTestCase):
         self.assertEqual(result["city"], "Chicago")
         self.assertEqual(result["country"], "US")
 
+    def test_multiple_country_segments_stay_unresolved(self):
+        # Issue #31: two real country names in one string -- reordering at
+        # whichever matched first resolved "Australia - New Zealand -
+        # Auckland" to Australia alone, silently dropping New Zealand and
+        # Auckland. Conflicting country hints must fail closed instead.
+        result = normalize_location("Australia - New Zealand - Auckland")
+        self.assertFalse(result["resolved"])
+        self.assertIsNone(result["country"])
+
+    def test_city_only_in_another_country_stays_unresolved(self):
+        # Issue #31: "Jordan" is also a common first name, and "Chicago"
+        # is a real city that exists only in the US -- not in Jordan.
+        # Resolving to Jordan alone silently threw Chicago away.
+        result = normalize_location("Jordan - Chicago")
+        self.assertFalse(result["resolved"])
+        self.assertIsNone(result["country"])
+
+    def test_country_first_dash_still_resolves_matching_city(self):
+        # Guard against overcorrecting: the consistency check must still
+        # accept a genuine country-first string whose city belongs to the
+        # named country.
+        result = normalize_location("Australia - Sydney")
+        self.assertTrue(result["resolved"])
+        self.assertEqual(result["city"], "Sydney")
+        self.assertEqual(result["country"], "AU")
+
 
 class TrailingParentheticalFallbackTests(SimpleTestCase):
     """Real production gap: 2000+ unresolved rows had a trailing
